@@ -161,6 +161,9 @@ style! {
         background: fill.subtle,
         corner: 5,
     }
+    Stack.mini_strip_solid {
+        background: surface.raised,
+    }
     IconButton.mini_ctrl {
         corner: 6,
         foreground: icon.primary,
@@ -341,7 +344,7 @@ pub fn app(
                 no_activate: true,
                 backdrop: app.mini_backdrop,
                 appearance: app.mini_appearance,
-                shown: window.hovered && !app.mini_volume_open && !app.mini_playlist_open
+                shown: window.hovered && !app.mini_info_suppressed
             ) {
                 if !window.tv && !window.watch {
                     mini_info_strip(app: app)

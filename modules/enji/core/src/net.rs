@@ -18,6 +18,13 @@ const MINI_BAR_HEIGHT: f64 = 48.0;
 const MINI_VOLUME_HEIGHT: f64 = 34.0;
 const MINI_PLAYLIST_HEIGHT: f64 = 300.0;
 const MINI_OPEN_GRACE: Duration = Duration::from_millis(800);
+const MINI_DRAWER_HIDE_DELAY: Duration = Duration::from_millis(190);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingMiniDrawer {
+    Volume,
+    Playlist,
+}
 
 use normalization::{Normalization, SourceLevel};
 use crate::{
@@ -135,6 +142,7 @@ pub enum Job {
     CloseMiniWindow,
     ToggleMiniVolume,
     ToggleMiniPlaylist,
+    ToggleMiniControls,
     SetMiniWindowBlur(bool),
     SetMiniWindowTheme(MiniWindowTheme),
     SetMiniWindowLyricEffect(DesktopLyricEffect),
@@ -539,6 +547,8 @@ fn state_from_settings(saved: &Value) -> State {
         },
         mini_volume_open: false,
         mini_playlist_open: false,
+        mini_controls_collapsed: saved["mini_controls_collapsed"].as_bool().unwrap_or(false),
+        mini_info_suppressed: false,
         mini_playlist_scroll_tick: 0,
         mini_height: MINI_BAR_HEIGHT,
         mini_backdrop: String::new(),
@@ -556,6 +566,9 @@ fn state_from_settings(saved: &Value) -> State {
 }
 
 fn sync_mini_derived(s: &mut State) {
+    if s.mini_volume_open || s.mini_playlist_open {
+        s.mini_info_suppressed = true;
+    }
     s.mini_height = MINI_BAR_HEIGHT
         + if s.mini_volume_open { MINI_VOLUME_HEIGHT } else { 0.0 }
         + if s.mini_playlist_open { MINI_PLAYLIST_HEIGHT } else { 0.0 };
@@ -638,7 +651,7 @@ fn save_settings(state: &State) {
 }
 
 fn settings_value(state: &State) -> Value {
-    serde_json::json!({
+    let mut value = serde_json::json!({
         "volume": state.volume / 100.0,
         "loudness_enabled": state.loudness_enabled,
         "loudness_provider": state.loudness_provider,
@@ -659,9 +672,6 @@ fn settings_value(state: &State) -> Value {
         "desktop_lyrics": state.desktop_lyrics,
         "desktop_lyrics_locked": state.desktop_lyrics_locked,
         "desktop_style": desktop_style::save(&state.desktop_style),
-        "mini_window_blur": state.mini_window_blur,
-        "mini_window_theme": format!("{:?}", state.mini_window_theme),
-        "mini_window_lyric_effect": format!("{:?}", state.mini_window_lyric_effect),
         "bern_credit": state.bern_credit,
         "speaker_lyrics": state.speaker_lyrics,
         "plugins": state.plugins.iter().filter(|plugin| plugin.enabled).map(|plugin| plugin.id.clone()).collect::<Vec<_>>(),
@@ -686,7 +696,14 @@ fn settings_value(state: &State) -> Value {
         "order_reversed": state.order_reversed,
         "show_plays": state.show_plays,
         "default_playlist": state.default_playlist,
-    })
+    });
+    if let Value::Object(map) = &mut value {
+        map.insert("mini_window_blur".into(), Value::Bool(state.mini_window_blur));
+        map.insert("mini_window_theme".into(), Value::String(format!("{:?}", state.mini_window_theme)));
+        map.insert("mini_window_lyric_effect".into(), Value::String(format!("{:?}", state.mini_window_lyric_effect)));
+        map.insert("mini_controls_collapsed".into(), Value::Bool(state.mini_controls_collapsed));
+    }
+    value
 }
 
 /// How long to wait before each new try at a song's address, all told a
@@ -957,6 +974,9 @@ struct Worker {
     /// `tick()` does not flip `mini_window` back to false before the UI thread
     /// registers the newly opened window.
     mini_opening_until: Option<Instant>,
+    /// Pending two-phase Mini drawer open waiting for attached `mini_info` to fade out
+    /// before growing `mini_height`.
+    mini_drawer_pending: Option<(tokio::time::Instant, PendingMiniDrawer)>,
 }
 
 pub struct PlaylistBatch {
@@ -1315,6 +1335,7 @@ pub async fn run(
         dirty_playlists: Default::default(),
         web_ui_observed,
         mini_opening_until: None,
+        mini_drawer_pending: None,
     };
     worker.load_history();
     if let Some(folder) = store::phone_music_dir() {
@@ -1338,6 +1359,7 @@ pub async fn run(
     let mut quick = tokio::time::interval(Duration::from_millis(25));
     let mut words = tokio::time::interval(Duration::from_millis(40));
     loop {
+        let mini_drawer_deadline = worker.mini_drawer_pending.map(|(deadline, _)| deadline);
         tokio::select! {
             job = receive.recv() => match job {
                 Some(job) => worker.handle(job),
@@ -1346,6 +1368,11 @@ pub async fn run(
             _ = tick.tick() => worker.tick(),
             _ = quick.tick(), if !worker.plugins.is_empty() => worker.plugin_tick(),
             _ = words.tick(), if worker.lines.iter().any(|line| !line.words.is_empty()) => worker.word_tick(),
+            _ = async {
+                if let Some(deadline) = mini_drawer_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                }
+            }, if mini_drawer_deadline.is_some() => worker.flush_pending_mini_drawer(),
         }
     }
 }
@@ -1863,15 +1890,9 @@ impl Worker {
             Job::ToggleMiniWindow => self.toggle_mini_window(),
             Job::RestoreFromMini => self.restore_from_mini(),
             Job::CloseMiniWindow => self.close_mini_window(),
-            Job::ToggleMiniVolume => self.shared.update(|s| {
-                s.mini_volume_open = !s.mini_volume_open;
-            }),
-            Job::ToggleMiniPlaylist => self.shared.update(|s| {
-                s.mini_playlist_open = !s.mini_playlist_open;
-                if s.mini_playlist_open {
-                    s.mini_playlist_scroll_tick += 1;
-                }
-            }),
+            Job::ToggleMiniVolume => self.toggle_mini_volume(),
+            Job::ToggleMiniPlaylist => self.toggle_mini_playlist(),
+            Job::ToggleMiniControls => self.toggle_mini_controls(),
             Job::SetMiniWindowBlur(on) => self.shared.update(|s| {
                 s.mini_window_blur = on;
                 save_settings(s);
@@ -3016,11 +3037,13 @@ impl Worker {
             bern::window::open(MINI_WINDOW_ID);
         } else {
             self.mini_opening_until = None;
+            self.mini_drawer_pending = None;
             bern::window::close(MINI_WINDOW_ID);
             self.shared.update(|s| {
                 s.mini_window = false;
                 s.mini_volume_open = false;
                 s.mini_playlist_open = false;
+                s.mini_info_suppressed = false;
             });
         }
     }
@@ -3039,22 +3062,192 @@ impl Worker {
 
     fn restore_from_mini(&mut self) {
         self.mini_opening_until = None;
+        self.mini_drawer_pending = None;
         bern::window::open(MAIN_WINDOW_ID);
         bern::window::close(MINI_WINDOW_ID);
         self.shared.update(|s| {
             s.mini_window = false;
             s.mini_volume_open = false;
             s.mini_playlist_open = false;
+            s.mini_info_suppressed = false;
         });
     }
 
     fn close_mini_window(&mut self) {
         self.mini_opening_until = None;
+        self.mini_drawer_pending = None;
         bern::window::close(MINI_WINDOW_ID);
         self.shared.update(|s| {
             s.mini_window = false;
             s.mini_volume_open = false;
             s.mini_playlist_open = false;
+            s.mini_info_suppressed = false;
+        });
+    }
+
+    fn toggle_mini_controls(&mut self) {
+        let mut now_collapsed = false;
+        self.shared.update(|s| {
+            s.mini_controls_collapsed = !s.mini_controls_collapsed;
+            now_collapsed = s.mini_controls_collapsed;
+            if now_collapsed {
+                s.mini_volume_open = false;
+                s.mini_playlist_open = false;
+                s.mini_info_suppressed = false;
+            }
+            save_settings(s);
+        });
+        if now_collapsed {
+            self.mini_drawer_pending = None;
+        }
+    }
+
+    fn toggle_mini_volume(&mut self) {
+        let (vol, pl, collapsed) = self.shared.read(|s| {
+            (
+                s.mini_volume_open,
+                s.mini_playlist_open,
+                s.mini_controls_collapsed,
+            )
+        });
+        if !vol && collapsed {
+            return;
+        }
+        if vol {
+            if matches!(
+                self.mini_drawer_pending,
+                Some((_, PendingMiniDrawer::Volume))
+            ) {
+                self.mini_drawer_pending = None;
+            }
+            let pending_other = self.mini_drawer_pending.is_some();
+            self.shared.update(|s| {
+                s.mini_volume_open = false;
+                s.mini_info_suppressed = s.mini_playlist_open || pending_other;
+            });
+        } else if pl {
+            if matches!(
+                self.mini_drawer_pending,
+                Some((_, PendingMiniDrawer::Volume))
+            ) {
+                self.mini_drawer_pending = None;
+            }
+            self.shared.update(|s| {
+                s.mini_volume_open = true;
+                s.mini_info_suppressed = true;
+            });
+        } else {
+            match self.mini_drawer_pending {
+                Some((_, PendingMiniDrawer::Volume)) => {
+                    self.mini_drawer_pending = None;
+                    self.shared.update(|s| {
+                        s.mini_info_suppressed = false;
+                    });
+                }
+                Some((deadline, PendingMiniDrawer::Playlist)) => {
+                    self.mini_drawer_pending = Some((deadline, PendingMiniDrawer::Volume));
+                    self.shared.update(|s| {
+                        s.mini_info_suppressed = true;
+                    });
+                }
+                None => {
+                    self.mini_drawer_pending = Some((
+                        tokio::time::Instant::now() + MINI_DRAWER_HIDE_DELAY,
+                        PendingMiniDrawer::Volume,
+                    ));
+                    self.shared.update(|s| {
+                        s.mini_info_suppressed = true;
+                    });
+                }
+            }
+        }
+    }
+
+    fn toggle_mini_playlist(&mut self) {
+        let (vol, pl, collapsed) = self.shared.read(|s| {
+            (
+                s.mini_volume_open,
+                s.mini_playlist_open,
+                s.mini_controls_collapsed,
+            )
+        });
+        if !pl && collapsed {
+            return;
+        }
+        if pl {
+            if matches!(
+                self.mini_drawer_pending,
+                Some((_, PendingMiniDrawer::Playlist))
+            ) {
+                self.mini_drawer_pending = None;
+            }
+            let pending_other = self.mini_drawer_pending.is_some();
+            self.shared.update(|s| {
+                s.mini_playlist_open = false;
+                s.mini_info_suppressed = s.mini_volume_open || pending_other;
+            });
+        } else if vol {
+            if matches!(
+                self.mini_drawer_pending,
+                Some((_, PendingMiniDrawer::Playlist))
+            ) {
+                self.mini_drawer_pending = None;
+            }
+            self.shared.update(|s| {
+                s.mini_playlist_open = true;
+                s.mini_playlist_scroll_tick += 1;
+                s.mini_info_suppressed = true;
+            });
+        } else {
+            match self.mini_drawer_pending {
+                Some((_, PendingMiniDrawer::Playlist)) => {
+                    self.mini_drawer_pending = None;
+                    self.shared.update(|s| {
+                        s.mini_info_suppressed = false;
+                    });
+                }
+                Some((deadline, PendingMiniDrawer::Volume)) => {
+                    self.mini_drawer_pending = Some((deadline, PendingMiniDrawer::Playlist));
+                    self.shared.update(|s| {
+                        s.mini_info_suppressed = true;
+                    });
+                }
+                None => {
+                    self.mini_drawer_pending = Some((
+                        tokio::time::Instant::now() + MINI_DRAWER_HIDE_DELAY,
+                        PendingMiniDrawer::Playlist,
+                    ));
+                    self.shared.update(|s| {
+                        s.mini_info_suppressed = true;
+                    });
+                }
+            }
+        }
+    }
+
+    fn flush_pending_mini_drawer(&mut self) {
+        let Some((deadline, drawer)) = self.mini_drawer_pending else {
+            return;
+        };
+        if tokio::time::Instant::now() < deadline {
+            return;
+        }
+        self.mini_drawer_pending = None;
+        self.shared.update(|s| {
+            if s.mini_window && !s.mini_controls_collapsed {
+                match drawer {
+                    PendingMiniDrawer::Volume => {
+                        s.mini_volume_open = true;
+                    }
+                    PendingMiniDrawer::Playlist => {
+                        s.mini_playlist_open = true;
+                        s.mini_playlist_scroll_tick += 1;
+                    }
+                }
+                s.mini_info_suppressed = true;
+            } else {
+                s.mini_info_suppressed = s.mini_volume_open || s.mini_playlist_open;
+            }
         });
     }
 
@@ -3076,11 +3269,15 @@ impl Worker {
             return;
         }
         self.mini_opening_until = None;
-        if self.shared.read(|s| s.mini_window) {
+        self.mini_drawer_pending = None;
+        if self.shared.read(|s| {
+            s.mini_window || s.mini_volume_open || s.mini_playlist_open || s.mini_info_suppressed
+        }) {
             self.shared.update(|s| {
                 s.mini_window = false;
                 s.mini_volume_open = false;
                 s.mini_playlist_open = false;
+                s.mini_info_suppressed = false;
             });
         }
     }
@@ -6845,6 +7042,8 @@ mod mini_window_tests {
         let defaults = state_from_settings(&json!({}));
         assert!(!defaults.mini_window);
         assert!(defaults.mini_window_blur);
+        assert!(!defaults.mini_controls_collapsed);
+        assert!(!defaults.mini_info_suppressed);
         assert_eq!(defaults.mini_window_theme, MiniWindowTheme::Follow);
         assert_eq!(defaults.mini_window_lyric_effect, DesktopLyricEffect::Shadow);
         assert_eq!(defaults.mini_height, 48.0);
@@ -6858,8 +7057,11 @@ mod mini_window_tests {
             "mini_window_blur": false,
             "mini_window_theme": "Light",
             "mini_window_lyric_effect": "Outline",
+            "mini_controls_collapsed": true,
         }));
         custom.mini_window = true;
+        assert!(custom.mini_controls_collapsed);
+        assert!(!custom.mini_info_suppressed);
         assert_eq!(custom.mini_backdrop, "solid");
         assert_eq!(custom.mini_appearance, "light");
         assert_eq!(custom.mini_lyric_effect_name, "outline");
@@ -6869,6 +7071,8 @@ mod mini_window_tests {
         // Window open state is intentionally not persisted across launches.
         assert!(!restored.mini_window);
         assert!(!restored.mini_window_blur);
+        assert!(restored.mini_controls_collapsed);
+        assert!(!restored.mini_info_suppressed);
         assert_eq!(restored.mini_window_theme, MiniWindowTheme::Light);
         assert_eq!(restored.mini_window_lyric_effect, DesktopLyricEffect::Outline);
     }
@@ -6876,20 +7080,32 @@ mod mini_window_tests {
     #[test]
     fn mini_window_derived_height_appearance_lyrics_and_queue() {
         let mut s = state_from_settings(&json!({}));
+        assert!(!s.mini_info_suppressed);
+        // Pending suppression while drawers are still closed must not be clobbered.
+        s.mini_info_suppressed = true;
+        sync_mini_derived(&mut s);
+        assert_eq!(s.mini_height, 48.0);
+        assert!(s.mini_info_suppressed);
+
+        s.mini_info_suppressed = false;
         s.appearance = Appearance::Dark;
         s.mini_window_theme = MiniWindowTheme::Follow;
         s.mini_volume_open = true;
         sync_mini_derived(&mut s);
         assert_eq!(s.mini_height, 82.0);
+        assert!(s.mini_info_suppressed);
         assert_eq!(s.mini_appearance, "dark");
 
         s.mini_playlist_open = true;
         sync_mini_derived(&mut s);
         assert_eq!(s.mini_height, 382.0);
+        assert!(s.mini_info_suppressed);
 
         s.mini_volume_open = false;
+        s.mini_info_suppressed = false;
         sync_mini_derived(&mut s);
         assert_eq!(s.mini_height, 348.0);
+        assert!(s.mini_info_suppressed);
 
         // Lyric size & opacity mapping from desktop_style.
         s.desktop_style.primary_size = 10.0;

@@ -987,6 +987,10 @@ pub mod enji {
         pub mini_volume_open: bool,
         /// 10-row queue drawer expanded below the Mini main bar / volume strip.
         pub mini_playlist_open: bool,
+        /// Whether the Mini window action controls (like, volume, queue) are collapsed for pure-lyric mode (persisted).
+        pub mini_controls_collapsed: bool,
+        /// Whether the bottom attached `mini_info` strip should be hidden (drawer open or pending expansion).
+        pub mini_info_suppressed: bool,
         /// Incremented when opening the playlist drawer to scroll to the active row.
         pub mini_playlist_scroll_tick: i64,
         /// Dynamic logical height of the Mini window (`48` / `82` / `348` / `382`).
@@ -1230,6 +1234,8 @@ pub mod enji {
         fn toggle_mini_volume(&mut self) -> Result<(), CommandError>;
         /// Expand or collapse the Mini window's 10-row queue drawer.
         fn toggle_mini_playlist(&mut self) -> Result<(), CommandError>;
+        /// Collapse or expand the Mini window's action buttons for pure-lyric mode.
+        fn toggle_mini_controls(&mut self) -> Result<(), CommandError>;
         /// Toggle translucent backdrop on the Mini window.
         fn set_mini_window_blur(&mut self, on: bool) -> Result<(), CommandError>;
         /// Change the Mini window appearance override.

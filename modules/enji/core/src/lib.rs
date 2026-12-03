@@ -299,6 +299,9 @@ impl enji::Commands for EnjiEngine {
     fn toggle_mini_playlist(&mut self) -> Result<(), CommandError> {
         self.submit(Job::ToggleMiniPlaylist)
     }
+    fn toggle_mini_controls(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::ToggleMiniControls)
+    }
     fn set_mini_window_blur(&mut self, on: bool) -> Result<(), CommandError> {
         self.submit(Job::SetMiniWindowBlur(on))
     }

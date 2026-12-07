@@ -1063,6 +1063,8 @@ pub mod enji {
         pub mini_volume_open: bool,
         /// 10-row queue drawer expanded below the Mini main bar / volume strip.
         pub mini_playlist_open: bool,
+        /// Whether the bottom attached mini_info strip should be hidden (drawer open or pending expansion).
+        pub mini_info_suppressed: bool,
         /// Incremented when opening the playlist drawer to scroll to the active row.
         pub mini_playlist_scroll_tick: i64,
         /// Dynamic logical height of the Mini window (`48` / `82` / `348` / `382`).
@@ -1080,6 +1082,14 @@ pub mod enji {
         /// Current lyric line with fallback `lyric_now -> title -> "Enji Music"`.
         #[content]
         pub mini_lyric_text: String,
+        /// Whether the main Mini bar's lyric overflows the center slot and should scroll via Marquee.
+        pub mini_lyric_scroll: bool,
+        /// Scroll cycle duration in seconds for the main Mini bar Marquee.
+        pub mini_lyric_scroll_duration: f64,
+        /// Whether the top attached mini_lyric strip overflows and should scroll via Marquee.
+        pub mini_strip_lyric_scroll: bool,
+        /// Scroll cycle duration in seconds for the top attached mini_lyric strip Marquee.
+        pub mini_strip_lyric_scroll_duration: f64,
         /// Compact rows backing the Mini window's 10-row queue drawer.
         #[keyed(index)]
         pub mini_queue: Vec<MiniQueueRow>,

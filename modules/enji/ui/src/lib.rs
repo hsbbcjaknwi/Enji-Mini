@@ -5580,7 +5580,7 @@ pub fn mini_window(app: enji::Client, #[session] draft: MiniDraft) -> impl View 
             Stack(height: 48) {
                 Row(gap: 0, height: 48, padding_x: 5, align: center) {
                     mini_cover(app: app)
-                    Row(gap: 0, padding_x: 8, height: 48, align: center) {
+                    Column(gap: 0, padding_x: 8, height: 48, align: center) {
                         Spacer
                         if window.hovered {
                             Row(gap: 10, align: center) {
@@ -5592,10 +5592,21 @@ pub fn mini_window(app: enji::Client, #[session] draft: MiniDraft) -> impl View 
                                 }
                                 IconButton(id: mini_win_next, icon: "forward.end.fill", font_size: 13, height: 26, prominence: plain, variant: mini_ctrl, enabled: app.current_id != 0, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
                             }
+                        } else if app.mini_lyric_scroll && app.playing {
+                            Stack(height: 24, align: center) {
+                                Marquee(duration: app.mini_lyric_scroll_duration, phase: 0.18, paused: !app.playing, opacity: app.mini_lyric_opacity) {
+                                    Row(gap: 0, height: 24, align: center) {
+                                        Text(content: app.mini_lyric_text, font_size: app.mini_lyric_size, bold: true, lines: 1, effect: app.mini_lyric_effect_name, font_family: app.lyric_font)
+                                    }
+                                }
+                            }
                         } else {
                             Text(content: app.mini_lyric_text, font_size: app.mini_lyric_size, opacity: app.mini_lyric_opacity, bold: true, lines: 1, effect: app.mini_lyric_effect_name, font_family: app.lyric_font)
                         }
                         Spacer
+                        Row(gap: 0) {
+                            Spacer
+                        }
                     }
                     Row(gap: 4, align: center) {
                         Stack(width: 26, height: 26, align: center, opacity: if app.login == Login::In && app.current_id > 0 { 1.0 } else { 0.38 }) {
@@ -5764,21 +5775,36 @@ pub fn mini_playlist_drawer(app: enji::Client, #[session] draft: MiniDraft) -> i
 #[component]
 pub fn mini_lyric_strip(app: enji::Client) -> impl View {
     ui! {
-        Stack(height: 28, align: center) {
-            if app.mini_window_blur {
-                Canvas {
-                    Shape(kind: rounded, corner: 6, fill: surface.panel, opacity: 0.80)
-                    Shape(kind: rounded, corner: 6, stroke: control.border, stroke_width: 1)
+        if app.mini_window_blur {
+            Stack(align: center) {
+                mini_lyric_strip_content(app: app)
+            }
+        } else {
+            Stack(variant: mini_strip_solid, align: center) {
+                mini_lyric_strip_content(app: app)
+            }
+        }
+    }
+}
+
+#[component]
+pub fn mini_lyric_strip_content(app: enji::Client) -> impl View {
+    ui! {
+        Column(gap: 0, padding_x: 12, height: 28, align: center) {
+            Spacer
+            if app.mini_strip_lyric_scroll && app.playing {
+                Stack(height: 24, align: center) {
+                    Marquee(duration: app.mini_strip_lyric_scroll_duration, phase: 0.18, paused: !app.playing, opacity: app.mini_lyric_opacity) {
+                        Row(gap: 0, height: 24, align: center) {
+                            Text(content: app.mini_lyric_text, font_size: app.mini_lyric_size, bold: true, lines: 1, effect: app.mini_lyric_effect_name, font_family: app.lyric_font)
+                        }
+                    }
                 }
             } else {
-                Canvas {
-                    Shape(kind: rounded, corner: 6, fill: surface.panel, opacity: 0.98)
-                    Shape(kind: rounded, corner: 6, stroke: control.border, stroke_width: 1)
-                }
-            }
-            Row(padding_x: 12, align: center) {
-                Spacer
                 Text(content: app.mini_lyric_text, font_size: app.mini_lyric_size, opacity: app.mini_lyric_opacity, bold: true, lines: 1, effect: app.mini_lyric_effect_name, font_family: app.lyric_font)
+            }
+            Spacer
+            Row(gap: 0) {
                 Spacer
             }
         }
@@ -5789,30 +5815,32 @@ pub fn mini_lyric_strip(app: enji::Client) -> impl View {
 #[component]
 pub fn mini_info_strip(app: enji::Client) -> impl View {
     ui! {
-        Stack(height: 26, align: center) {
-            if app.mini_window_blur {
-                Canvas {
-                    Shape(kind: rounded, corner: 6, fill: surface.panel, opacity: 0.80)
-                    Shape(kind: rounded, corner: 6, stroke: control.border, stroke_width: 1)
+        if app.mini_window_blur {
+            Stack(align: center) {
+                mini_info_strip_content(app: app)
+            }
+        } else {
+            Stack(variant: mini_strip_solid, align: center) {
+                mini_info_strip_content(app: app)
+            }
+        }
+    }
+}
+
+#[component]
+pub fn mini_info_strip_content(app: enji::Client) -> impl View {
+    ui! {
+        Row(gap: 4, padding_x: 12, height: 26, align: center) {
+            Spacer
+            if let Some(song) = app.current {
+                Text(content: song.name, font_size: 12, lines: 1, font_family: app.track_font)
+                if song.artists != "" {
+                    Text(content: tr! { "zh-Hans" => "- {artists}", "en" => "- {artists}"; artists: song.artists }, font_size: 12, emphasis: secondary, lines: 1, font_family: app.track_font)
                 }
             } else {
-                Canvas {
-                    Shape(kind: rounded, corner: 6, fill: surface.panel, opacity: 0.98)
-                    Shape(kind: rounded, corner: 6, stroke: control.border, stroke_width: 1)
-                }
+                Text(content: tr! { "zh-Hans" => "未在播放", "en" => "Not Playing" }, font_size: 12, emphasis: tertiary, lines: 1)
             }
-            Row(gap: 4, padding_x: 12, align: center) {
-                Spacer
-                if let Some(song) = app.current {
-                    Text(content: song.name, font_size: 12, lines: 1, font_family: app.track_font)
-                    if song.artists != "" {
-                        Text(content: tr! { "zh-Hans" => "- {artists}", "en" => "- {artists}"; artists: song.artists }, font_size: 12, emphasis: secondary, lines: 1, font_family: app.track_font)
-                    }
-                } else {
-                    Text(content: tr! { "zh-Hans" => "未在播放", "en" => "Not Playing" }, font_size: 12, emphasis: tertiary, lines: 1)
-                }
-                Spacer
-            }
+            Spacer
         }
     }
 }

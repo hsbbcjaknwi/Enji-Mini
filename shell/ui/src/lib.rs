@@ -157,6 +157,9 @@ style! {
     Stack.tint { foreground: accent }
 
     // Floating Mini player styles.
+    Stack.mini_strip_solid {
+        background: surface.raised,
+    }
     Stack.mini_btn_active {
         background: fill.subtle,
         corner: 5,
@@ -341,7 +344,7 @@ pub fn app(
                 no_activate: true,
                 backdrop: app.mini_backdrop,
                 appearance: app.mini_appearance,
-                shown: window.hovered && !app.mini_volume_open && !app.mini_playlist_open
+                shown: window.hovered && !app.mini_info_suppressed
             ) {
                 if !window.tv && !window.watch {
                     mini_info_strip(app: app)
